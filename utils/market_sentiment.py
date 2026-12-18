@@ -296,77 +296,53 @@ class MarketSentiment:
 
     def get_margin_buy(self):
         """
-        获取全市场融资买入额
-        返回: pd.Series (index=Date, value=Margin Buy Amount in Trillions? No, formula needs amount. 
-        Note: The formula uses '融资占比%'. 
-        融资占比 = (融资买入额 / 总成交额) * 100
-        So units must match. If turnover is in Yuan, Margin Buy must be in Yuan.
+        获取全市场融资买入额，返回单位为元的 Series。
         """
-        # 使用 Jin10 接口获取两融数据
-        endpoints = {
-            "SH": "https://cdn.jin10.com/data_center/reports/fs_1.json",
-            "SZ": "https://cdn.jin10.com/data_center/reports/fs_2.json"
+        url = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+        cutoff_date = (
+            pd.Timestamp.now(tz='Asia/Shanghai') - pd.Timedelta(days=365*3)
+        ).date().isoformat()
+        params = {
+            "reportName": "RPTA_WEB_MARGIN_DAILYTRADE",
+            "columns": "STATISTICS_DATE,FIN_BUY_AMT",
+            "pageNumber": "1",
+            "pageSize": "500",
+            "sortColumns": "STATISTICS_DATE",
+            "sortTypes": "-1",
+            "filter": f"(STATISTICS_DATE>='{cutoff_date}')",
         }
-        
-        dfs = []
 
-        for market, url in endpoints.items():
-            try:
-                r = requests.get(url, headers=self.headers, timeout=10)
-                data = r.json()
-                
-                # Jin10 数据结构: 
-                # "keys": [{"name": "融资买入额", ...}, ...]
-                # "values": {"2023-01-01": [v1, v2...], ...}
-                
-                col_map = {item['name']: i for i, item in enumerate(data['keys'])}
-                target_col = "融资买入额"
-                
-                if target_col not in col_map:
-                    print(f"Column {target_col} not found in {market}")
-                    continue
-                    
-                idx = col_map[target_col]
-                
-                records = []
-                for date_str, values in data['values'].items():
-                    if idx < len(values):
-                        records.append({
-                            "date": date_str,
-                            target_col: float(values[idx])
-                        })
-                
-                df = pd.DataFrame(records)
-                if not df.empty:
-                    df["date"] = pd.to_datetime(df["date"])
-                    df = df.set_index("date")
-                    dfs.append(df)
-                
-            except Exception as e:
-                print(f"Error fetching {market}: {e}")
+        records = []
+        try:
+            for page in range(1, 11):
+                params["pageNumber"] = str(page)
+                response = requests.get(url, params=params, headers=self.headers, timeout=10)
+                response.raise_for_status()
+                payload = response.json()
+                if not payload.get("success") or not payload.get("result"):
+                    raise ValueError(payload.get("message") or "Invalid margin data response")
 
-        if len(dfs) > 0:
-            # 合并沪深两市数据 (sum)
-            # 必须严格确保两个市场都有数据，否则会导致总额只有一半，进而导致温度骤降
-            if len(dfs) > 1:
-                # 使用 inner join，只有两个市场都有数据的日期才会被保留
-                # 这样如果某天只有一个市场更新了，这天会被丢弃，然后在 get_temperature_data 中触发“缺失数据估算”逻辑
-                aligned = dfs[0][[target_col]].join(dfs[1][[target_col]], lsuffix='_sh', rsuffix='_sz', how='inner')
-                total = pd.DataFrame(index=aligned.index)
-                total[target_col] = aligned[f'{target_col}_sh'] + aligned[f'{target_col}_sz']
-            else:
-                # 只有一种情况会进入这里：由于网络或者接口原因只获取到了一个市场的数据列表dfs长度为1
-                # 这种情况下为了安全起见，我们只能假设这就是总额(虽然可能不准)，或者也可以选择返回空
-                # 但根据现有逻辑，如果 endpoints 循环里一个失败了被 try-catch 捕获，dfs 长度就是1
-                total = dfs[0][[target_col]]
-            
-            # 过滤只保留最近三年的数据
-            cutoff_date = (pd.Timestamp.now(tz='Asia/Shanghai') - pd.Timedelta(days=365*3)).tz_convert(None)
-            total = total[total.index >= cutoff_date]
-            
-            return total[target_col].sort_index()
-        
-        return None
+                result = payload["result"]
+                rows = result.get("data") or []
+                if not rows:
+                    break
+                records.extend(rows)
+
+                if page >= int(result.get("pages") or 1):
+                    break
+        except Exception as e:
+            print(f"Error fetching margin data: {e}")
+            return None
+
+        if not records:
+            return None
+
+        df = pd.DataFrame(records)
+        df["date"] = pd.to_datetime(df["STATISTICS_DATE"])
+        # 东方财富该接口的融资买入额单位为亿元。
+        df["margin_buy"] = pd.to_numeric(df["FIN_BUY_AMT"], errors="coerce") * 1e8
+        total = df.set_index("date")["margin_buy"].sort_index()
+        return total[total.index >= pd.Timestamp(cutoff_date)]
 
     def get_temperature_data(self, force_refresh=False):
         # 1. Loading Cache
@@ -377,14 +353,19 @@ class MarketSentiment:
         need_fetch = True
         
         if cache is not None and not cache.empty:
-            # Check if the last record is a simulated value from the past (yesterday or older)
+            # 连续移除已经过期且仍标记为预估的尾部数据，待接口补齐后用实际值替换。
             if 'is_simulated' in cache.columns:
                 try:
-                    is_sim = str(cache.iloc[-1]['is_simulated']).lower() in ('true', '1')
-                    last_dt = cache.index[-1].date()
-                    if is_sim and last_dt < today:
+                    removed = False
+                    while not cache.empty:
+                        is_sim = str(cache.iloc[-1]['is_simulated']).lower() in ('true', '1')
+                        last_dt = cache.index[-1].date()
+                        if not is_sim or last_dt >= today:
+                            break
                         print(f"Removing simulated data from {last_dt} to fetch actual data.")
                         cache = cache.iloc[:-1]
+                        removed = True
+                    if removed:
                         self.save_cache(cache)
                 except Exception as e:
                     print(f"Error checking simulated status: {e}")
@@ -507,57 +488,45 @@ class MarketSentiment:
                     if latest_date:
                         df_new = df_new[df_new.index.date > latest_date]
                     
-                    # 尝试修复当天的融资数据缺失（如果成交额存在但融资数据缺失）
+                    # 成交额可能已更新，但两融接口会延迟数日；逐日补算已完成的交易日，
+                    # 避免因为今天尚无两融数据而丢弃此前所有有效记录。
                     if not df_new.empty:
-                        last_idx = df_new.index[-1]
-                        # 检查最后一行是否只有成交额而没有融资买入数据
-                        # 增加时间判断：只有下午3点收盘后才允许估算
-                        # 这样盘中刷新时，如果真实数据未出，则不显示当天数据；盘后刷新则显示估算数据
-                        # 使用 UTC+8 (北京时间) 进行判断
                         utc_now = datetime.datetime.now(datetime.timezone.utc)
                         cst_now = utc_now + datetime.timedelta(hours=8)
-                        
-                        # 只有当今天已经是收盘后，或者要估算的数据日期实际上是过去（比如假期时看前一个交易日），才允许估算
-                        is_past_date = last_idx.date() < cst_now.date()
-                        is_after_close_today = (last_idx.date() == cst_now.date()) and (cst_now.hour >= 15)
-                        allow_estimation = is_past_date or is_after_close_today
-                        
-                        if pd.notna(df_new.at[last_idx, 'turnover_trillion']) and pd.isna(df_new.at[last_idx, 'margin_buy']) and allow_estimation:
-                            print(f"Detected missing margin data for {last_idx.date()}, attempting estimation (After close CST {cst_now.strftime('%H:%M')})...")
-                            prev_ratio = 8.5 # 默认兜底值
-                            
-                            # 获取最近一条有效的融资占比，避免 NaN 被传播到估算结果。
-                            previous_rows = []
-                            if len(df_new) > 1:
-                                previous_rows.extend(
-                                    df_new.iloc[:-1].iloc[::-1].to_dict('records')
-                                )
-                            if cache is not None and not cache.empty:
-                                previous_rows.extend(
-                                    cache.iloc[::-1].to_dict('records')
-                                )
 
-                            for previous_row in previous_rows:
-                                try:
-                                    p_to = float(previous_row['turnover_trillion'])
-                                    p_mb = float(previous_row['margin_buy'])
-                                    if (
-                                        pd.notna(p_to) and pd.notna(p_mb)
-                                        and p_to > 0 and p_mb >= 0
-                                        and math.isfinite(p_to) and math.isfinite(p_mb)
-                                    ):
-                                        prev_ratio = (p_mb / (p_to * 1e12)) * 100
-                                        break
-                                except (KeyError, TypeError, ValueError):
-                                    continue
-                            
-                            # 使用前一天的比例估算今天的融资买入额
-                            est_margin_buy = (prev_ratio / 100) * (df_new.at[last_idx, 'turnover_trillion'] * 1e12)
-                            df_new.at[last_idx, 'margin_buy'] = est_margin_buy
-                            # 标记为估算数据，以便前端展示警告
-                            df_new.at[last_idx, 'is_simulated'] = True
-                            self.is_simulated = True 
-                            print(f"Estimated margin buy for {last_idx.date()} using ratio {prev_ratio:.2f}%: {est_margin_buy/1e8:.2f} 亿")
+                        # 获取最近一条有效的融资占比，避免 NaN 被传播到估算结果。
+                        previous_rows = df_new.iloc[::-1].to_dict('records')
+                        if cache is not None and not cache.empty:
+                            previous_rows.extend(cache.iloc[::-1].to_dict('records'))
+
+                        prev_ratio = 8.5
+                        for previous_row in previous_rows:
+                            try:
+                                p_to = float(previous_row['turnover_trillion'])
+                                p_mb = float(previous_row['margin_buy'])
+                                if (
+                                    pd.notna(p_to) and pd.notna(p_mb)
+                                    and p_to > 0 and p_mb >= 0
+                                    and math.isfinite(p_to) and math.isfinite(p_mb)
+                                ):
+                                    prev_ratio = (p_mb / (p_to * 1e12)) * 100
+                                    break
+                            except (KeyError, TypeError, ValueError):
+                                continue
+
+                        for idx, row in df_new.iterrows():
+                            if pd.notna(row['margin_buy']) or pd.isna(row['turnover_trillion']):
+                                continue
+                            if idx.date() > cst_now.date():
+                                continue
+                            if idx.date() == cst_now.date() and cst_now.hour < 15:
+                                continue
+
+                            est_margin_buy = (prev_ratio / 100) * row['turnover_trillion'] * 1e12
+                            df_new.at[idx, 'margin_buy'] = est_margin_buy
+                            df_new.at[idx, 'is_simulated'] = True
+                            self.is_simulated = True
+                            print(f"Estimated margin buy for {idx.date()} using ratio {prev_ratio:.2f}%: {est_margin_buy/1e8:.2f} 亿")
 
                     # Drop NaN if margin buy is still missing for non-estimated rows
                     df_new = df_new.dropna(subset=['turnover_trillion', 'margin_buy'])
