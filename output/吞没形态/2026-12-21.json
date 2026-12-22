@@ -1,6 +1,6 @@
 {
   "trade_date": "2026-12-21",
-  "generated_at": "2026-12-21 16:19",
+  "generated_at": "2026-12-22 15:16",
   "lookback_years": 3,
   "index_defs": [
     {
@@ -4612,29 +4612,6 @@
           "prev_is_streak": true,
           "streak_len": 2,
           "note": "中度吞没 · 前续 2 日同向"
-        },
-        {
-          "ts_code": "000001.SH",
-          "name": "上证指数",
-          "trade_date": "2023-11-23",
-          "pattern": "bullish",
-          "prev_open": 3060.4984,
-          "prev_close": 3043.611,
-          "prev_high": 3067.9625,
-          "prev_low": 3043.611,
-          "prev_body": 16.88740000000007,
-          "prev_pct_chg": -0.7928,
-          "curr_open": 3041.6779,
-          "curr_close": 3061.8562,
-          "curr_high": 3062.8665,
-          "curr_low": 3034.2969,
-          "curr_body": 20.178300000000036,
-          "curr_pct_chg": 0.5995,
-          "body_ratio": 1.1948731006549234,
-          "cover_ratio": 1.1948731006549234,
-          "prev_is_streak": false,
-          "streak_len": 1,
-          "note": "标准吞没 · 前一日无连续趋势，注意反转力度"
         }
       ],
       "signals_total": {
@@ -27235,29 +27212,6 @@
           "prev_is_streak": true,
           "streak_len": 2,
           "note": "强吞没 · 前续 2 日同向"
-        },
-        {
-          "ts_code": "000905.SH",
-          "name": "中证500",
-          "trade_date": "2023-11-23",
-          "pattern": "bullish",
-          "prev_open": 5622.8615,
-          "prev_close": 5572.8986,
-          "prev_high": 5639.0036,
-          "prev_low": 5572.8986,
-          "prev_body": 49.962899999999536,
-          "prev_pct_chg": -1.2087,
-          "curr_open": 5566.7332,
-          "curr_close": 5622.9891,
-          "curr_high": 5627.7947,
-          "curr_low": 5548.972,
-          "curr_body": 56.25590000000011,
-          "curr_pct_chg": 0.8988,
-          "body_ratio": 1.125953457465452,
-          "cover_ratio": 1.125953457465452,
-          "prev_is_streak": false,
-          "streak_len": 1,
-          "note": "标准吞没 · 前一日无连续趋势，注意反转力度"
         }
       ],
       "signals_total": {
